@@ -274,3 +274,28 @@ function createMockStreamFactory(): StreamFactoryInterface
         }
     };
 }
+
+/**
+ * Like createSequentialMockHttpClient, but keeps every request it was sent.
+ *
+ * @param array<int, array{body: string, statusCode: int}> $responses
+ * @param list<RequestInterface> $sent
+ */
+function createRecordingMockHttpClient(array $responses, array &$sent): ClientInterface
+{
+    $inner = createSequentialMockHttpClient($responses);
+
+    return new class ($inner, $sent) implements ClientInterface {
+        /**
+         * @param list<RequestInterface> $sent
+         */
+        public function __construct(private readonly ClientInterface $inner, private array &$sent) {}
+
+        public function sendRequest(RequestInterface $request): PsrResponseInterface
+        {
+            $this->sent[] = $request;
+
+            return $this->inner->sendRequest($request);
+        }
+    };
+}

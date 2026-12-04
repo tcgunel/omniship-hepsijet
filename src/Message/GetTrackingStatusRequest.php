@@ -11,7 +11,7 @@ class GetTrackingStatusRequest extends AbstractHepsiJetRequest
 {
     protected function getEndpoint(): string
     {
-        return 'rest/delivery/integration/track';
+        return 'delivery/integration/track';
     }
 
     protected function getHttpMethod(): string
@@ -47,7 +47,11 @@ class GetTrackingStatusRequest extends AbstractHepsiJetRequest
             );
         }
 
+        // The documentation asks for "deliveries" but names no endpoint for it
+        // (getDeliveryTracking is a 404); this endpoint is the one that answers,
+        // and it took "barcodes". Both shapes go so either reading finds it.
         return [
+            'deliveries' => [['customerDeliveryNo' => $barcode]],
             'barcodes' => [$barcode],
             'isTrackAdded' => $this->getIsTrackAdded(),
         ];

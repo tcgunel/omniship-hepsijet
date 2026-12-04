@@ -69,75 +69,114 @@ it('builds correct request data structure', function () {
         ->and($data['currentXDock']['abbreviationCode'])->toBe('XD_TEST');
 });
 
-it('builds delivery fields correctly', function () {
+it('builds delivery fields as the documentation lists them', function () {
     $data = $this->request->getData();
     $delivery = $data['delivery'];
 
     expect($delivery['customerDeliveryNo'])->toBe('TSTCMP123456789')
         ->and($delivery['customerOrderId'])->toBe('TSTCMP123456789')
-        ->and($delivery['totalParcels'])->toBe(1)
-        ->and($delivery['weight'])->toBe(2.5)
+        ->and($delivery['totalParcels'])->toBe('1')
+        ->and($delivery['desi'])->toBe('3')
+        ->and($delivery['deliverySlotOriginal'])->toBe('0')
+        ->and($delivery['deliveryDateOriginal'])->toBe(date('Y-m-d'))
         ->and($delivery['deliveryType'])->toBe('RETAIL')
         ->and($delivery['recipientPerson'])->toBe('Mehmet Demir')
-        ->and($delivery['recipientPersonPhone1'])->toBe('5559876543')
-        ->and($delivery['product']['productCode'])->toBe('HX_STD');
+        ->and($delivery['recipientPersonPhone1'])->toBe('05559876543')
+        ->and($delivery['product']['productCode'])->toBe('HX_STD')
+        ->and($delivery)->not->toHaveKeys(['weight', 'width', 'height', 'length', 'deliveryTotalPrice', 'deliveryContent']);
 });
 
-it('builds receiver correctly', function () {
-    $data = $this->request->getData();
-    $receiver = $data['delivery']['receiver'];
+it('builds the receiver with a fresh UUID and empty optional fields', function () {
+    $receiver = $this->request->getData()['delivery']['receiver'];
+    $again = $this->request->getData()['delivery']['receiver'];
 
     expect($receiver['firstName'])->toBe('Mehmet')
         ->and($receiver['lastName'])->toBe('Demir')
-        ->and($receiver['phone1'])->toBe('5559876543')
-        ->and($receiver['email'])->toBe('mehmet@example.com');
+        ->and($receiver['phone1'])->toBe('05559876543')
+        ->and($receiver['phone2'])->toBe('')
+        ->and($receiver['email'])->toBe('mehmet@example.com')
+        ->and($receiver['companyCustomerId'])->toMatch('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/')
+        ->and($again['companyCustomerId'])->not->toBe($receiver['companyCustomerId']);
 });
 
-it('builds recipient address with nested location objects', function () {
-    $data = $this->request->getData();
-    $address = $data['delivery']['recipientAddress'];
+it('takes the last word as the surname', function () {
+    $this->request->setShipTo(new Address(name: 'Emine Defne Gökmen', street1: 'X', city: 'Ankara', district: 'Çankaya', phone: '05551112233'));
 
-    expect($address['city']['name'])->toBe('Ankara')
-        ->and($address['town']['name'])->toBe('Çankaya')
-        ->and($address['country']['name'])->toBe('Türkiye')
-        ->and($address['addressLine1'])->toContain('Kızılay');
+    $receiver = $this->request->getData()['delivery']['receiver'];
+
+    expect($receiver['firstName'])->toBe('Emine Defne')
+        ->and($receiver['lastName'])->toBe('Gökmen')
+        ->and($receiver['email'])->toBe('');
 });
 
-it('builds sender address with companyAddressId', function () {
-    $data = $this->request->getData();
-    $senderAddress = $data['delivery']['senderAddress'];
-
-    expect($senderAddress['companyAddressId'])->toBe('ADDR-001')
-        ->and($senderAddress['city']['name'])->toBe('İstanbul')
-        ->and($senderAddress['town']['name'])->toBe('Kadıköy');
-});
-
-it('builds delivery content from packages', function () {
-    $data = $this->request->getData();
-    $content = $data['delivery']['deliveryContent'];
-
-    expect($content)->toHaveCount(1)
-        ->and($content[0]['description'])->toBe('Test product')
-        ->and($content[0]['quantity'])->toBe(1);
-});
-
-it('handles multiple packages', function () {
-    $this->request->setPackages([
-        new Package(weight: 1.0, length: 10, width: 10, height: 10, description: 'Package 1'),
-        new Package(weight: 2.0, length: 20, width: 20, height: 20, description: 'Package 2'),
+it('puts deliveryContent at the root, one line per product', function () {
+    $this->request->setContents([
+        ['sku' => 'SKU-1', 'description' => 'Gözlük', 'quantity' => 2, 'desi' => 1.5],
+        ['sku' => 'SKU-2', 'description' => 'Kılıf', 'quantity' => 1],
     ]);
 
     $data = $this->request->getData();
 
-    expect($data['delivery']['totalParcels'])->toBe(2)
-        ->and($data['delivery']['weight'])->toBe(3.0)
-        ->and($data['delivery']['deliveryContent'])->toHaveCount(2);
+    expect($data['deliveryContent'])->toBe([
+        ['sku' => 'SKU-1', 'description' => 'Gözlük', 'desi' => 1.5, 'quantity' => 2, 'indivisibleQuantity' => false],
+        ['sku' => 'SKU-2', 'description' => 'Kılıf', 'desi' => 1.0, 'quantity' => 1, 'indivisibleQuantity' => false],
+    ]);
 });
 
-it('normalizes phone number by removing country code', function () {
+it('sends one content line for the parcel when no products are given', function () {
+    $content = $this->request->getData()['deliveryContent'];
+
+    expect($content)->toBe([
+        ['sku' => 'TSTCMP123456789', 'description' => 'Test product', 'desi' => 3.0, 'quantity' => 1, 'indivisibleQuantity' => false],
+    ]);
+});
+
+it('counts parcels and desi over every package, at least 1 desi', function () {
+    $this->request->setPackages([
+        new Package(weight: 0.1, length: 5, width: 5, height: 5),
+        new Package(weight: 0.1, length: 5, width: 5, height: 5),
+    ]);
+
+    $delivery = $this->request->getData()['delivery'];
+
+    expect($delivery['totalParcels'])->toBe('2')
+        ->and($delivery['desi'])->toBe('1');
+});
+
+it('turns a cash on delivery order into POD without currentXDock', function () {
+    $this->request->setPaymentType(PaymentType::RECEIVER);
+    $this->request->setCodAmount(299.9);
+
     $data = $this->request->getData();
 
-    expect($data['delivery']['recipientPersonPhone1'])->toBe('5559876543');
+    expect($data['serviceType'])->toBe(['POD'])
+        ->and($data)->not->toHaveKey('currentXDock')
+        ->and($data['deliveryAmountList'])->toBe([
+            ['amount' => '29990', 'description' => 'Ürün Bedeli', 'type' => 'PRODUCT_AMOUNT', 'currency' => 'TRY'],
+        ]);
+});
+
+it('refuses cash on delivery above 7000 TL', function () {
+    $this->request->setPaymentType(PaymentType::RECEIVER);
+    $this->request->setCodAmount(7000.01);
+
+    $this->request->getData();
+})->throws(\Omniship\Common\Exception\InvalidRequestException::class, '7.000,00');
+
+it('marks a parcel over 41 desi as XL', function () {
+    $this->request->setPackages([new Package(weight: 30, length: 70, width: 50, height: 40)]);
+
+    $data = $this->request->getData();
+
+    expect($data['serviceType'])->toBe(['TMH'])
+        ->and($data['delivery']['desi'])->toBe('46.67')
+        ->and($data)->toHaveKey('currentXDock');
+});
+
+it('keeps customerOrderId to 25 characters for the label', function () {
+    $this->request->setCustomerOrderId(str_repeat('A', 30));
+
+    expect($this->request->getData()['delivery']['customerOrderId'])->toBe(str_repeat('A', 25));
 });
 
 it('sets custom delivery type', function () {

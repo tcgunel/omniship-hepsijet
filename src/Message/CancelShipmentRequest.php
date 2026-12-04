@@ -12,7 +12,7 @@ class CancelShipmentRequest extends AbstractHepsiJetRequest
     {
         $barcode = $this->getTrackingNumber() ?? $this->getShipmentId() ?? '';
 
-        return 'rest/delivery/deleteDeliveryOrder/' . rawurlencode($barcode);
+        return 'delivery/deleteDeliveryOrder/' . rawurlencode($barcode);
     }
 
     protected function getHttpMethod(): string

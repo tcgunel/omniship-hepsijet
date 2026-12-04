@@ -82,36 +82,40 @@ abstract class AbstractHepsiJetRequest extends AbstractHttpRequest
     }
 
     /**
+     * Headers HepsiJet requires on every integration call, the token request
+     * included. The documentation's table spells the client header X-ClientId
+     * and its cURL samples X-Client-Id, so both are sent.
+     *
+     * @return array<string, string>
+     */
+    protected function integrationHeaders(): array
+    {
+        return [
+            'Content-Type' => 'application/json',
+            'Accept' => 'application/json',
+            'X-Origin' => 'integration',
+            'X-ClientId' => 'hj-integration',
+            'X-Client-Id' => 'hj-integration',
+        ];
+    }
+
+    /**
      * @param array<string, mixed> $data
      */
     public function sendData(array $data): ResponseInterface
     {
         $token = $this->fetchAuthToken();
 
-        $url = $this->getBaseUrl() . '/' . $this->getEndpoint();
         $method = $this->getHttpMethod();
-
-        $headers = [
-            'X-Auth-Token' => $token,
-            'Content-Type' => 'application/json',
-            'Accept' => 'application/json',
-        ];
-
-        $body = $method === 'GET' ? null : json_encode($data, JSON_THROW_ON_ERROR);
 
         $response = $this->sendHttpRequest(
             method: $method,
-            url: $url,
-            headers: $headers,
-            body: $body,
+            url: $this->getBaseUrl() . '/' . $this->getEndpoint(),
+            headers: ['X-Auth-Token' => $token] + $this->integrationHeaders(),
+            body: $method === 'GET' ? null : json_encode($data, JSON_THROW_ON_ERROR),
         );
 
-        $responseBody = (string) $response->getBody();
-
-        /** @var array<string, mixed> $decoded */
-        $decoded = json_decode($responseBody, true, 512, JSON_THROW_ON_ERROR);
-
-        return $this->response = $this->createResponse($decoded);
+        return $this->response = $this->createResponse($this->decode((string) $response->getBody()));
     }
 
     /**
@@ -119,35 +123,50 @@ abstract class AbstractHepsiJetRequest extends AbstractHttpRequest
      */
     abstract protected function createResponse(array $data): ResponseInterface;
 
+    /**
+     * POST /auth/token with the credentials as JSON (the documented flow; the
+     * old GET /auth/getToken with Basic auth is refused on production). The
+     * token lives 60 minutes; one is fetched per call.
+     */
     protected function fetchAuthToken(): string
     {
-        $url = $this->getBaseUrl() . '/auth/getToken';
-        $credentials = base64_encode($this->getUsername() . ':' . $this->getPassword());
-
         $response = $this->sendHttpRequest(
-            method: 'GET',
-            url: $url,
-            headers: [
-                'Authorization' => 'Basic ' . $credentials,
-                'Accept' => 'application/json',
-            ],
+            method: 'POST',
+            url: $this->getBaseUrl() . '/auth/token',
+            headers: $this->integrationHeaders(),
+            body: json_encode([
+                'username' => $this->getUsername(),
+                'password' => $this->getPassword(),
+            ], JSON_THROW_ON_ERROR),
         );
 
-        $body = (string) $response->getBody();
+        $decoded = $this->decode((string) $response->getBody());
 
-        /** @var array<string, mixed> $decoded */
-        $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        $token = $decoded['data']['token'] ?? null;
 
-        $status = $decoded['status'] ?? null;
-
-        if ($status !== 'OK') {
+        if (($decoded['status'] ?? null) !== 'OK' || !is_string($token) || $token === '') {
             $message = $decoded['message'] ?? 'Authentication failed';
-            throw new HttpException("HepsiJet authentication failed: {$message}");
+            throw new HttpException('HepsiJet authentication failed: ' . (is_string($message) ? $message : 'Authentication failed'));
         }
 
-        /** @var array{token: string} $data */
-        $data = $decoded['data'];
+        return $token;
+    }
 
-        return $data['token'];
+    /**
+     * A non-JSON answer ("404 page not found", a gateway page) becomes a
+     * FAIL with that text instead of a JsonException.
+     *
+     * @return array<string, mixed>
+     */
+    private function decode(string $body): array
+    {
+        $decoded = json_decode($body, true);
+
+        if (is_array($decoded)) {
+            /** @var array<string, mixed> $decoded */
+            return $decoded;
+        }
+
+        return ['status' => 'FAIL', 'message' => trim(mb_substr($body, 0, 200)) ?: 'Empty response'];
     }
 }

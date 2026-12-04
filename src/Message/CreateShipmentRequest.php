@@ -6,14 +6,35 @@ namespace Omniship\HepsiJet\Message;
 
 use Omniship\Common\Address;
 use Omniship\Common\Enum\PaymentType;
+use Omniship\Common\Exception\InvalidRequestException;
 use Omniship\Common\Message\ResponseInterface;
 use Omniship\Common\Package;
 
+/**
+ * sendDeliveryOrderEnhanced: creates the delivery and answers with its ZPL
+ * labels. Built to HepsiJET's RETAIL documentation (Postman "RETAIL TR
+ * Documentation"):
+ *
+ *  - deliveryContent sits at the root, one line per product, and is required;
+ *  - receiver.companyCustomerId and recipientAddress.companyAddressId are a new
+ *    random UUID on every order (a reused id sends the parcel to the old
+ *    address);
+ *  - optional fields go as "" rather than being left out;
+ *  - cash on delivery adds serviceType ["POD"] and deliveryAmountList (in
+ *    kuruş, at most 7.000 TL) and leaves currentXDock out;
+ *  - over 41 desi is XL: serviceType ["TMH"].
+ */
 class CreateShipmentRequest extends AbstractHepsiJetRequest
 {
+    public const MAX_COD_AMOUNT = 7000.0;
+
+    public const MAX_STANDARD_DESI = 41.0;
+
+    public const MAX_CUSTOMER_ORDER_ID_LENGTH = 25;
+
     protected function getEndpoint(): string
     {
-        return 'rest/delivery/sendDeliveryOrderEnhanced';
+        return 'delivery/sendDeliveryOrderEnhanced';
     }
 
     protected function getHttpMethod(): string
@@ -29,6 +50,19 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
     public function setCustomerDeliveryNo(string $customerDeliveryNo): static
     {
         return $this->setParameter('customerDeliveryNo', $customerDeliveryNo);
+    }
+
+    /**
+     * Printed on the label: the merchant's own order or invoice number.
+     */
+    public function getCustomerOrderId(): ?string
+    {
+        return $this->getParameter('customerOrderId');
+    }
+
+    public function setCustomerOrderId(string $customerOrderId): static
+    {
+        return $this->setParameter('customerOrderId', $customerOrderId);
     }
 
     public function getDeliveryType(): string
@@ -51,9 +85,12 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
         return $this->setParameter('productCode', $productCode);
     }
 
+    /**
+     * 0 for standard, XL, POD and returns; 1–3 for same/next day slots.
+     */
     public function getDeliverySlot(): int
     {
-        return $this->getParameter('deliverySlot') ?? 0;
+        return (int) ($this->getParameter('deliverySlot') ?? 0);
     }
 
     public function setDeliverySlot(int $slot): static
@@ -72,68 +109,122 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
     }
 
     /**
+     * The amount to collect at the door, in lira.
+     */
+    public function getCodAmount(): float
+    {
+        return (float) ($this->getParameter('codAmount') ?? 0);
+    }
+
+    public function setCodAmount(float|int|string $amount): static
+    {
+        return $this->setParameter('codAmount', (float) $amount);
+    }
+
+    /**
+     * What is in the parcel, one entry per product.
+     *
+     * @return list<array{sku: string, description: string, quantity: int, desi?: float|null, indivisibleQuantity?: bool}>|null
+     */
+    public function getContents(): ?array
+    {
+        return $this->getParameter('contents');
+    }
+
+    /**
+     * @param list<array{sku: string, description: string, quantity: int, desi?: float|null, indivisibleQuantity?: bool}> $contents
+     */
+    public function setContents(array $contents): static
+    {
+        return $this->setParameter('contents', $contents);
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function getData(): array
     {
-        $this->validate('username', 'password', 'companyName', 'abbreviationCode', 'companyAddressId', 'currentXDockCode', 'customerDeliveryNo', 'shipTo');
+        $this->validate('username', 'password', 'companyName', 'abbreviationCode', 'companyAddressId', 'customerDeliveryNo', 'shipTo');
 
         $shipTo = $this->getShipTo();
         assert($shipTo instanceof Address);
 
-        $shipFrom = $this->getShipFrom();
         $packages = $this->getPackages() ?? [];
+        $desi = max(1.0, $this->calculateTotalDesi($packages));
+        $isCod = $this->getPaymentType() === PaymentType::RECEIVER || (bool) $this->getParameter('cashOnDelivery');
 
-        $totalParcels = $this->calculateTotalParcels($packages);
-        $totalWeight = $this->calculateTotalWeight($packages);
-        $totalDesi = $this->calculateTotalDesi($packages);
-
-        $delivery = [
-            'customerDeliveryNo' => $this->getCustomerDeliveryNo(),
-            'customerOrderId' => $this->getCustomerDeliveryNo(),
-            'totalParcels' => $totalParcels,
-            'desi' => $totalDesi,
-            'weight' => $totalWeight,
-            'width' => 0,
-            'height' => 0,
-            'length' => 0,
-            'deliveryTotalPrice' => 0,
-            'deliverySlotOriginal' => $this->getDeliverySlot(),
-            'deliveryDateOriginal' => date('Y-m-d'),
-            'deliveryType' => $this->getDeliveryType(),
-            'recipientPerson' => $shipTo->name ?? '',
-            'recipientPersonPhone1' => $this->normalizePhone($shipTo->phone ?? ''),
-            'product' => [
-                'productCode' => $this->getProductCode(),
-            ],
-            'receiver' => $this->buildReceiver($shipTo),
-            'senderAddress' => $this->buildSenderAddress($shipFrom),
-            'recipientAddress' => $this->buildRecipientAddress($shipTo),
-        ];
-
-        if ($packages !== []) {
-            $delivery['deliveryContent'] = $this->buildDeliveryContent($packages);
-            $firstPackage = $packages[0];
-            $delivery['width'] = (int) ($firstPackage->width ?? 0);
-            $delivery['height'] = (int) ($firstPackage->height ?? 0);
-            $delivery['length'] = (int) ($firstPackage->length ?? 0);
+        if (!$isCod) {
+            $this->validate('currentXDockCode');
         }
 
-        $paymentType = $this->getPaymentType();
-        if ($paymentType === PaymentType::RECEIVER) {
-            $delivery['deliveryTotalPrice'] = $this->getParameter('codAmount') ?? 0;
+        $serviceType = [];
+
+        if ($isCod) {
+            $serviceType[] = 'POD';
         }
 
-        return [
+        if ($desi > self::MAX_STANDARD_DESI) {
+            $serviceType[] = 'TMH';
+        }
+
+        $customerDeliveryNo = (string) $this->getCustomerDeliveryNo();
+        $phone = $this->normalizePhone($shipTo->phone ?? '');
+        [$firstName, $lastName] = $this->splitName($shipTo->name ?? '');
+
+        $data = [
             'company' => [
                 'name' => $this->getCompanyName(),
                 'abbreviationCode' => $this->getAbbreviationCode(),
             ],
-            'delivery' => $delivery,
-            'currentXDock' => [
-                'abbreviationCode' => $this->getCurrentXDockCode(),
-            ],
         ];
+
+        if ($serviceType !== []) {
+            $data['serviceType'] = $serviceType;
+        }
+
+        $data['delivery'] = [
+            'customerDeliveryNo' => $customerDeliveryNo,
+            'customerOrderId' => mb_substr($this->getCustomerOrderId() ?? $customerDeliveryNo, 0, self::MAX_CUSTOMER_ORDER_ID_LENGTH),
+            'deliveryDateOriginal' => date('Y-m-d'),
+            'totalParcels' => (string) $this->calculateTotalParcels($packages),
+            'desi' => $this->formatDesi($desi),
+            'deliverySlotOriginal' => (string) $this->getDeliverySlot(),
+            'deliveryType' => $this->getDeliveryType(),
+            'product' => [
+                'productCode' => $this->getProductCode(),
+            ],
+            'senderAddress' => $this->buildSenderAddress($this->getShipFrom()),
+            'receiver' => [
+                'companyCustomerId' => self::uuid(),
+                'firstName' => $firstName,
+                'lastName' => $lastName,
+                'phone1' => $phone,
+                'phone2' => '',
+                'email' => (string) ($shipTo->email ?? ''),
+            ],
+            'recipientAddress' => [
+                'companyAddressId' => self::uuid(),
+                'country' => ['name' => 'Türkiye'],
+                'city' => ['name' => (string) ($shipTo->city ?? '')],
+                'town' => ['name' => (string) ($shipTo->district ?? '')],
+                'district' => ['name' => ''],
+                'addressLine1' => $this->buildAddressLine($shipTo),
+            ],
+            'recipientPerson' => trim($shipTo->name ?? ''),
+            'recipientPersonPhone1' => $phone,
+        ];
+
+        if ($isCod) {
+            $data['deliveryAmountList'] = $this->buildDeliveryAmountList();
+        } else {
+            $data['currentXDock'] = [
+                'abbreviationCode' => $this->getCurrentXDockCode(),
+            ];
+        }
+
+        $data['deliveryContent'] = $this->buildDeliveryContent($packages, $customerDeliveryNo, $desi);
+
+        return $data;
     }
 
     /**
@@ -145,80 +236,88 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
     }
 
     /**
-     * @return array<string, mixed>
-     */
-    private function buildReceiver(Address $address): array
-    {
-        $nameParts = $this->splitName($address->name ?? '');
-
-        $receiver = [
-            'firstName' => $nameParts[0],
-            'lastName' => $nameParts[1],
-            'phone1' => $this->normalizePhone($address->phone ?? ''),
-        ];
-
-        if ($address->email !== null) {
-            $receiver['email'] = $address->email;
-        }
-
-        if ($address->company !== null && $address->company !== '') {
-            $receiver['companyCustomerId'] = $address->company;
-        }
-
-        return $receiver;
-    }
-
-    /**
+     * The collection point HepsiJET assigned (companyAddressId); its address
+     * fields go as "" when unknown, never left out.
+     *
      * @return array<string, mixed>
      */
     private function buildSenderAddress(?Address $address): array
     {
-        $senderAddress = [
-            'companyAddressId' => $this->getCompanyAddressId(),
-        ];
-
-        if ($address !== null) {
-            $senderAddress['addressLine1'] = $this->buildAddressLine($address);
-            $senderAddress['country'] = ['name' => 'Türkiye'];
-            $senderAddress['city'] = ['name' => $address->city ?? ''];
-            $senderAddress['town'] = ['name' => $address->district ?? ''];
-        }
-
-        return $senderAddress;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function buildRecipientAddress(Address $address): array
-    {
         return [
-            'addressLine1' => $this->buildAddressLine($address),
+            'companyAddressId' => $this->getCompanyAddressId(),
             'country' => ['name' => 'Türkiye'],
-            'city' => ['name' => $address->city ?? ''],
-            'town' => ['name' => $address->district ?? ''],
+            'city' => ['name' => (string) ($address?->city ?? '')],
+            'town' => ['name' => (string) ($address?->district ?? '')],
+            'district' => ['name' => ''],
+            'addressLine1' => $address !== null ? $this->buildAddressLine($address) : '',
         ];
     }
 
     /**
-     * @param Package[] $packages
-     * @return array<int, array<string, mixed>>
+     * Amounts in kuruş, as strings: 299.90 TL is "29990".
+     *
+     * @return list<array{amount: string, description: string, type: string, currency: string}>
      */
-    private function buildDeliveryContent(array $packages): array
+    private function buildDeliveryAmountList(): array
     {
-        $content = [];
+        $amount = $this->getCodAmount();
 
-        foreach ($packages as $index => $package) {
-            for ($i = 0; $i < $package->quantity; $i++) {
-                $content[] = [
-                    'sku' => 'PKG-' . ($index + 1) . '-' . ($i + 1),
-                    'description' => $package->description ?? '',
-                    'quantity' => 1,
-                ];
-            }
+        if ($amount <= 0) {
+            throw new InvalidRequestException('HepsiJet: kapıda ödeme tutarı bulunamadı.');
         }
 
-        return $content;
+        if ($amount > self::MAX_COD_AMOUNT) {
+            throw new InvalidRequestException(sprintf(
+                'HepsiJet kapıda ödemede en fazla %s TL tahsil eder; bu gönderi %s TL.',
+                number_format(self::MAX_COD_AMOUNT, 2, ',', '.'),
+                number_format($amount, 2, ',', '.'),
+            ));
+        }
+
+        return [[
+            'amount' => (string) (int) round($amount * 100),
+            'description' => 'Ürün Bedeli',
+            'type' => 'PRODUCT_AMOUNT',
+            'currency' => 'TRY',
+        ]];
+    }
+
+    /**
+     * One line per product from `contents`; without it a single line for the
+     * whole parcel, since the block is required on every outgoing delivery.
+     *
+     * @param Package[] $packages
+     * @return list<array{sku: string, description: string, desi: float, quantity: int, indivisibleQuantity: bool}>
+     */
+    private function buildDeliveryContent(array $packages, string $customerDeliveryNo, float $totalDesi): array
+    {
+        $contents = $this->getContents() ?? [];
+
+        if ($contents === []) {
+            $description = $packages[0]->description ?? null;
+
+            return [[
+                'sku' => $customerDeliveryNo,
+                'description' => $description !== null && $description !== '' ? $description : 'Ürün',
+                'desi' => $totalDesi,
+                'quantity' => 1,
+                'indivisibleQuantity' => false,
+            ]];
+        }
+
+        $units = array_sum(array_map(fn (array $line): int => max(1, (int) $line['quantity']), $contents));
+
+        return array_map(function (array $line) use ($totalDesi, $units): array {
+            $desi = isset($line['desi']) && $line['desi'] > 0 ? (float) $line['desi'] : $totalDesi / max(1, $units);
+
+            return [
+                'sku' => (string) $line['sku'],
+                'description' => (string) $line['description'],
+                'desi' => round($desi, 2),
+                'quantity' => max(1, (int) $line['quantity']),
+                'indivisibleQuantity' => (bool) ($line['indivisibleQuantity'] ?? false),
+            ];
+        }, array_values($contents));
     }
 
     /**
@@ -238,65 +337,69 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
     /**
      * @param Package[] $packages
      */
-    private function calculateTotalWeight(array $packages): float
-    {
-        $total = 0.0;
-
-        foreach ($packages as $package) {
-            $total += $package->weight * $package->quantity;
-        }
-
-        return $total;
-    }
-
-    /**
-     * @param Package[] $packages
-     */
     private function calculateTotalDesi(array $packages): float
     {
         $total = 0.0;
 
         foreach ($packages as $package) {
-            $desi = $package->getDesi() ?? 0.0;
-            $total += $desi * $package->quantity;
+            $total += ($package->getDesi() ?? 0.0) * $package->quantity;
         }
 
         return $total;
     }
 
-    private function buildAddressLine(Address $address): string
+    private function formatDesi(float $desi): string
     {
-        $parts = array_filter([
-            $address->street1,
-            $address->street2,
-            $address->district,
-            $address->city,
-        ]);
-
-        return implode(' ', $parts);
+        return rtrim(rtrim(number_format($desi, 2, '.', ''), '0'), '.');
     }
 
-    private function normalizePhone(string $phone): string
+    private function buildAddressLine(Address $address): string
     {
-        $phone = preg_replace('/[^\d]/', '', $phone) ?? '';
-
-        if (str_starts_with($phone, '90') && strlen($phone) === 12) {
-            $phone = substr($phone, 2);
-        }
-
-        return $phone;
+        return implode(' ', array_filter([$address->street1, $address->street2]));
     }
 
     /**
+     * A Turkish mobile number as HepsiJET wants it: "05xxxxxxxxx".
+     */
+    private function normalizePhone(string $phone): string
+    {
+        $digits = preg_replace('/\D/', '', $phone) ?? '';
+
+        if (str_starts_with($digits, '90') && strlen($digits) === 12) {
+            $digits = substr($digits, 2);
+        }
+
+        if (strlen($digits) === 10) {
+            $digits = '0' . $digits;
+        }
+
+        return $digits;
+    }
+
+    /**
+     * The last word is the surname ("Emine Defne Gökmen" → "Emine Defne", "Gökmen").
+     *
      * @return array{0: string, 1: string}
      */
     private function splitName(string $fullName): array
     {
-        $parts = preg_split('/\s+/', trim($fullName), 2);
-        if ($parts === false || count($parts) < 2) {
-            return [$fullName, ''];
+        $parts = preg_split('/\s+/', trim($fullName)) ?: [];
+
+        if (count($parts) < 2) {
+            return [trim($fullName), ''];
         }
 
-        return [$parts[0], $parts[1]];
+        $lastName = array_pop($parts);
+
+        return [implode(' ', $parts), $lastName];
+    }
+
+    private static function uuid(): string
+    {
+        $bytes = random_bytes(16);
+        $bytes[6] = chr((ord($bytes[6]) & 0x0F) | 0x40);
+        $bytes[8] = chr((ord($bytes[8]) & 0x3F) | 0x80);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
     }
 }
