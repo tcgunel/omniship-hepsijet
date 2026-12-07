@@ -11,22 +11,15 @@ class GetTrackingStatusRequest extends AbstractHepsiJetRequest
 {
     protected function getEndpoint(): string
     {
-        return 'delivery/integration/track';
+        // The history service (the documentation's "Kargo Takip Servisi").
+        // delivery/integration/track, used before, only echoes a tracking
+        // link for any barcode, known to HepsiJET or not.
+        return 'deliveryTransaction/getDeliveryTracking';
     }
 
     protected function getHttpMethod(): string
     {
         return 'POST';
-    }
-
-    public function getIsTrackAdded(): bool
-    {
-        return (bool) ($this->getParameter('isTrackAdded') ?? true);
-    }
-
-    public function setIsTrackAdded(bool $value): static
-    {
-        return $this->setParameter('isTrackAdded', $value);
     }
 
     /**
@@ -47,13 +40,8 @@ class GetTrackingStatusRequest extends AbstractHepsiJetRequest
             );
         }
 
-        // The documentation asks for "deliveries" but names no endpoint for it
-        // (getDeliveryTracking is a 404); this endpoint is the one that answers,
-        // and it took "barcodes". Both shapes go so either reading finds it.
         return [
             'deliveries' => [['customerDeliveryNo' => $barcode]],
-            'barcodes' => [$barcode],
-            'isTrackAdded' => $this->getIsTrackAdded(),
         ];
     }
 

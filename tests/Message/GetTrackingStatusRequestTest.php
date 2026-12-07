@@ -16,8 +16,8 @@ beforeEach(function () {
             'data' => [
                 [
                     'barcode' => 'TSTCMP123456789',
-                    'integrationStatus' => 'DELIVERED',
-                    'details' => [],
+                    'deliveryStatus' => 'DELIVERED',
+                    'transactions' => [],
                 ],
             ],
             'message' => null,
@@ -33,11 +33,10 @@ beforeEach(function () {
     ]);
 });
 
-it('builds correct request data with tracking number', function () {
-    $data = $this->request->getData();
-
-    expect($data['barcodes'])->toBe(['TSTCMP123456789'])
-        ->and($data['isTrackAdded'])->toBeTrue();
+it('asks getDeliveryTracking for the parcel by its customerDeliveryNo', function () {
+    expect($this->request->getData())->toBe([
+        'deliveries' => [['customerDeliveryNo' => 'TSTCMP123456789']],
+    ]);
 });
 
 it('uses shipmentId when trackingNumber is not set', function () {
@@ -55,15 +54,7 @@ it('uses shipmentId when trackingNumber is not set', function () {
 
     $data = $request->getData();
 
-    expect($data['barcodes'])->toBe(['SHIP-001']);
-});
-
-it('allows disabling track details', function () {
-    $this->request->setIsTrackAdded(false);
-
-    $data = $this->request->getData();
-
-    expect($data['isTrackAdded'])->toBeFalse();
+    expect($data['deliveries'])->toBe([['customerDeliveryNo' => 'SHIP-001']]);
 });
 
 it('throws when neither trackingNumber nor shipmentId is set', function () {
