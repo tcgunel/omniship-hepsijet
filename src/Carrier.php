@@ -8,6 +8,7 @@ use Omniship\Common\AbstractHttpCarrier;
 use Omniship\Common\Message\RequestInterface;
 use Omniship\HepsiJet\Message\CancelShipmentRequest;
 use Omniship\HepsiJet\Message\CreateShipmentRequest;
+use Omniship\HepsiJet\Message\GetAvailableDeliveryDatesRequest;
 use Omniship\HepsiJet\Message\GetTrackingStatusRequest;
 
 class Carrier extends AbstractHttpCarrier
@@ -123,6 +124,16 @@ class Carrier extends AbstractHttpCarrier
     public function cancelShipment(array $options = []): RequestInterface
     {
         return $this->createRequest(CancelShipmentRequest::class, $options);
+    }
+
+    /**
+     * The days a return can be picked up from a city and town.
+     *
+     * @param array<string, mixed> $options
+     */
+    public function getAvailableDeliveryDates(array $options = []): RequestInterface
+    {
+        return $this->createRequest(GetAvailableDeliveryDatesRequest::class, $options);
     }
 
     public function getBaseUrl(): string

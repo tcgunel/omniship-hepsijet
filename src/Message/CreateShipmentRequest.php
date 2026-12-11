@@ -22,7 +22,14 @@ use Omniship\Common\Package;
  *  - optional fields go as "" rather than being left out;
  *  - cash on delivery adds serviceType ["POD"] and deliveryAmountList (in
  *    kuruş, at most 7.000 TL) and leaves currentXDock out;
- *  - over 41 desi is XL: serviceType ["TMH"].
+ *  - over 41 desi is XL: serviceType ["TMH"];
+ *  - a return (deliveryType RETURNED, "2.5. HJ - RETURNED") is picked up
+ *    from the customer and carried to the shop's return warehouse: shipFrom
+ *    is the customer (senderAddress, receiver, a new random UUID), shipTo the
+ *    warehouse (recipientAddress with HepsiJET's fixed returnAddressId,
+ *    recipientPerson). It needs a pickup date from findAvailableDeliveryDatesV2
+ *    (GetAvailableDeliveryDatesRequest), product HX_STD and slot 0, and never
+ *    carries deliveryContent or cash on delivery.
  */
 class CreateShipmentRequest extends AbstractHepsiJetRequest
 {
@@ -31,6 +38,8 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
     public const MAX_STANDARD_DESI = 41.0;
 
     public const MAX_CUSTOMER_ORDER_ID_LENGTH = 25;
+
+    public const DELIVERY_TYPE_RETURNED = 'RETURNED';
 
     protected function getEndpoint(): string
     {
@@ -98,6 +107,65 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
         return $this->setParameter('deliverySlot', $slot);
     }
 
+    /**
+     * deliveryDateOriginal as Y-m-d. Today when not given; a return must
+     * carry a date findAvailableDeliveryDatesV2 offered for the pickup address.
+     */
+    public function getDeliveryDate(): ?string
+    {
+        return $this->getParameter('deliveryDate');
+    }
+
+    public function setDeliveryDate(string $date): static
+    {
+        return $this->setParameter('deliveryDate', $date);
+    }
+
+    /**
+     * HepsiJET's fixed id for the return warehouse. Falls back to
+     * companyAddressId when the shop returns to its collection point.
+     */
+    public function getReturnAddressId(): ?string
+    {
+        return $this->getParameter('returnAddressId');
+    }
+
+    public function setReturnAddressId(string $returnAddressId): static
+    {
+        return $this->setParameter('returnAddressId', $returnAddressId);
+    }
+
+    /**
+     * The neighbourhood (mahalle) of shipFrom, which Address has no field for.
+     */
+    public function getShipFromNeighbourhood(): ?string
+    {
+        return $this->getParameter('shipFromNeighbourhood');
+    }
+
+    public function setShipFromNeighbourhood(string $neighbourhood): static
+    {
+        return $this->setParameter('shipFromNeighbourhood', $neighbourhood);
+    }
+
+    /**
+     * The neighbourhood (mahalle) of shipTo.
+     */
+    public function getShipToNeighbourhood(): ?string
+    {
+        return $this->getParameter('shipToNeighbourhood');
+    }
+
+    public function setShipToNeighbourhood(string $neighbourhood): static
+    {
+        return $this->setParameter('shipToNeighbourhood', $neighbourhood);
+    }
+
+    public function isReturn(): bool
+    {
+        return $this->getDeliveryType() === self::DELIVERY_TYPE_RETURNED;
+    }
+
     public function getPaymentType(): ?PaymentType
     {
         return $this->getParameter('paymentType');
@@ -146,12 +214,22 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
     {
         $this->validate('username', 'password', 'companyName', 'abbreviationCode', 'companyAddressId', 'customerDeliveryNo', 'shipTo');
 
+        $isReturn = $this->isReturn();
+
+        if ($isReturn) {
+            $this->validate('shipFrom', 'deliveryDate');
+        }
+
         $shipTo = $this->getShipTo();
         assert($shipTo instanceof Address);
 
         $packages = $this->getPackages() ?? [];
         $desi = max(1.0, $this->calculateTotalDesi($packages));
         $isCod = $this->getPaymentType() === PaymentType::RECEIVER || (bool) $this->getParameter('cashOnDelivery');
+
+        if ($isReturn && $isCod) {
+            throw new InvalidRequestException('HepsiJet iade gönderisinde kapıda ödeme alınmaz.');
+        }
 
         if (!$isCod) {
             $this->validate('currentXDockCode');
@@ -168,8 +246,14 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
         }
 
         $customerDeliveryNo = (string) $this->getCustomerDeliveryNo();
-        $phone = $this->normalizePhone($shipTo->phone ?? '');
-        [$firstName, $lastName] = $this->splitName($shipTo->name ?? '');
+
+        // A return is picked up from the customer (shipFrom) and the
+        // receiver block names that customer; the person at shipTo signs.
+        $customer = $isReturn ? $this->getShipFrom() : $shipTo;
+        assert($customer instanceof Address);
+
+        $customerPhone = $this->normalizePhone($customer->phone ?? '');
+        [$firstName, $lastName] = $this->splitName($customer->name ?? '');
 
         $data = [
             'company' => [
@@ -185,33 +269,34 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
         $data['delivery'] = [
             'customerDeliveryNo' => $customerDeliveryNo,
             'customerOrderId' => mb_substr($this->getCustomerOrderId() ?? $customerDeliveryNo, 0, self::MAX_CUSTOMER_ORDER_ID_LENGTH),
-            'deliveryDateOriginal' => date('Y-m-d'),
+            'deliveryDateOriginal' => $this->getDeliveryDate() ?? date('Y-m-d'),
             'totalParcels' => (string) $this->calculateTotalParcels($packages),
             'desi' => $this->formatDesi($desi),
-            'deliverySlotOriginal' => (string) $this->getDeliverySlot(),
+            'deliverySlotOriginal' => $isReturn ? '0' : (string) $this->getDeliverySlot(),
             'deliveryType' => $this->getDeliveryType(),
             'product' => [
-                'productCode' => $this->getProductCode(),
+                'productCode' => $isReturn ? 'HX_STD' : $this->getProductCode(),
             ],
-            'senderAddress' => $this->buildSenderAddress($this->getShipFrom()),
+            'senderAddress' => $this->buildAddress(
+                $isReturn ? self::uuid() : $this->getCompanyAddressId(),
+                $this->getShipFrom(),
+                $this->getShipFromNeighbourhood(),
+            ),
             'receiver' => [
                 'companyCustomerId' => self::uuid(),
                 'firstName' => $firstName,
                 'lastName' => $lastName,
-                'phone1' => $phone,
+                'phone1' => $customerPhone,
                 'phone2' => '',
-                'email' => (string) ($shipTo->email ?? ''),
+                'email' => (string) ($customer->email ?? ''),
             ],
-            'recipientAddress' => [
-                'companyAddressId' => self::uuid(),
-                'country' => ['name' => 'Türkiye'],
-                'city' => ['name' => (string) ($shipTo->city ?? '')],
-                'town' => ['name' => (string) ($shipTo->district ?? '')],
-                'district' => ['name' => ''],
-                'addressLine1' => $this->buildAddressLine($shipTo),
-            ],
+            'recipientAddress' => $this->buildAddress(
+                $isReturn ? ($this->getReturnAddressId() ?: $this->getCompanyAddressId()) : self::uuid(),
+                $shipTo,
+                $this->getShipToNeighbourhood(),
+            ),
             'recipientPerson' => trim($shipTo->name ?? ''),
-            'recipientPersonPhone1' => $phone,
+            'recipientPersonPhone1' => $this->normalizePhone($shipTo->phone ?? ''),
         ];
 
         if ($isCod) {
@@ -222,7 +307,9 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
             ];
         }
 
-        $data['deliveryContent'] = $this->buildDeliveryContent($packages, $customerDeliveryNo, $desi);
+        if (!$isReturn) {
+            $data['deliveryContent'] = $this->buildDeliveryContent($packages, $customerDeliveryNo, $desi);
+        }
 
         return $data;
     }
@@ -236,19 +323,19 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
     }
 
     /**
-     * The collection point HepsiJET assigned (companyAddressId); its address
-     * fields go as "" when unknown, never left out.
+     * One address block; fields HepsiJET does not get from us go as "",
+     * never left out.
      *
      * @return array<string, mixed>
      */
-    private function buildSenderAddress(?Address $address): array
+    private function buildAddress(string $companyAddressId, ?Address $address, ?string $neighbourhood): array
     {
         return [
-            'companyAddressId' => $this->getCompanyAddressId(),
+            'companyAddressId' => $companyAddressId,
             'country' => ['name' => 'Türkiye'],
-            'city' => ['name' => (string) ($address?->city ?? '')],
-            'town' => ['name' => (string) ($address?->district ?? '')],
-            'district' => ['name' => ''],
+            'city' => ['name' => (string) ($address->city ?? '')],
+            'town' => ['name' => (string) ($address->district ?? '')],
+            'district' => ['name' => (string) ($neighbourhood ?? '')],
             'addressLine1' => $address !== null ? $this->buildAddressLine($address) : '',
         ];
     }

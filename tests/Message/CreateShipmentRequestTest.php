@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Omniship\Common\Address;
 use Omniship\Common\Enum\PaymentType;
+use Omniship\Common\Exception\InvalidRequestException;
 use Omniship\Common\Package;
 use Omniship\HepsiJet\Message\CreateShipmentRequest;
 use Omniship\HepsiJet\Message\CreateShipmentResponse;
@@ -211,4 +212,89 @@ it('sends and returns CreateShipmentResponse', function () {
 
     expect($response)->toBeInstanceOf(CreateShipmentResponse::class)
         ->and($response->isSuccessful())->toBeTrue();
+});
+
+it('sends the collection point\'s neighbourhood with the sender address', function () {
+    $this->request->setShipFromNeighbourhood('DEĞİRMİÇEM');
+
+    $sender = $this->request->getData()['delivery']['senderAddress'];
+
+    expect($sender['companyAddressId'])->toBe('ADDR-001')
+        ->and($sender['city']['name'])->toBe('İstanbul')
+        ->and($sender['town']['name'])->toBe('Kadıköy')
+        ->and($sender['district']['name'])->toBe('DEĞİRMİÇEM');
+});
+
+describe('a return (RETURNED)', function () {
+    beforeEach(function () {
+        // The customer hands the parcel over (shipFrom); the shop's return
+        // warehouse receives it (shipTo).
+        $this->request->setDeliveryType('RETURNED');
+        $this->request->setProductCode('HX_ND');
+        $this->request->setDeliverySlot(2);
+        $this->request->setShipFrom(new Address(
+            name: 'Mehmet Demir',
+            street1: 'Kızılay Mah. 123. Sok. No:5',
+            city: 'Ankara',
+            district: 'Çankaya',
+            phone: '+905559876543',
+            email: 'mehmet@example.com',
+        ));
+        $this->request->setShipFromNeighbourhood('KIZILAY');
+        $this->request->setShipTo(new Address(
+            name: 'Depo İade',
+            street1: 'Atatürk Cad. No:42',
+            city: 'Gaziantep',
+            district: 'Şehitkamil',
+            phone: '05321112233',
+        ));
+        $this->request->setShipToNeighbourhood('DEĞİRMİÇEM');
+    });
+
+    it('swaps the addresses as the documentation describes', function () {
+        $this->request->setDeliveryDate('2026-12-14')->setReturnAddressId('RETURN-WH-1');
+        $delivery = $this->request->getData()['delivery'];
+
+        expect($delivery['deliveryType'])->toBe('RETURNED')
+            ->and($delivery['deliveryDateOriginal'])->toBe('2026-12-14')
+            ->and($delivery['deliverySlotOriginal'])->toBe('0')
+            ->and($delivery['product']['productCode'])->toBe('HX_STD')
+            ->and($delivery['senderAddress']['companyAddressId'])->toMatch('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/')
+            ->and($delivery['senderAddress']['city']['name'])->toBe('Ankara')
+            ->and($delivery['senderAddress']['district']['name'])->toBe('KIZILAY')
+            ->and($delivery['receiver']['firstName'])->toBe('Mehmet')
+            ->and($delivery['receiver']['lastName'])->toBe('Demir')
+            ->and($delivery['receiver']['phone1'])->toBe('05559876543')
+            ->and($delivery['recipientAddress']['companyAddressId'])->toBe('RETURN-WH-1')
+            ->and($delivery['recipientAddress']['city']['name'])->toBe('Gaziantep')
+            ->and($delivery['recipientAddress']['district']['name'])->toBe('DEĞİRMİÇEM')
+            ->and($delivery['recipientPerson'])->toBe('Depo İade')
+            ->and($delivery['recipientPersonPhone1'])->toBe('05321112233');
+    });
+
+    it('leaves deliveryContent out and keeps the X-Dock', function () {
+        $this->request->setDeliveryDate('2026-12-14');
+        $data = $this->request->getData();
+
+        expect($data)->not->toHaveKey('deliveryContent')
+            ->and($data['currentXDock']['abbreviationCode'])->toBe('XD_TEST');
+    });
+
+    it('returns to the collection point when no return address id is set', function () {
+        $this->request->setDeliveryDate('2026-12-14');
+
+        expect($this->request->getData()['delivery']['recipientAddress']['companyAddressId'])->toBe('ADDR-001');
+    });
+
+    it('needs a pickup date', function () {
+        $this->request->getData();
+    })->throws(InvalidRequestException::class);
+
+    it('refuses cash on delivery', function () {
+        $this->request->setDeliveryDate('2026-12-14');
+        $this->request->setPaymentType(PaymentType::RECEIVER);
+        $this->request->setCodAmount(100);
+
+        $this->request->getData();
+    })->throws(InvalidRequestException::class);
 });
