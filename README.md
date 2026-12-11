@@ -121,6 +121,64 @@ if ($response->isSuccessful() && $response->isCancelled()) {
 }
 ```
 
+### Labels again (ZPL, PDF, PNG, JPEG)
+
+```php
+// ZPL for thermal printers, one ^XA…^XZ block per parcel
+$zpl = $carrier->getZplLabel(['trackingNumber' => 'YRCMPNY123456789', 'totalParcels' => 1])->send()->getLabel();
+
+// PDF or PNG for ordinary printers; several barcodes at once with 'barcodes'
+$pdf = $carrier->getLabels(['trackingNumber' => 'YRCMPNY123456789', 'format' => 'PDF'])->send()->getLabel();
+
+// JPEG has no omniship label type: read the decoded files
+$files = $carrier->getLabels(['barcodes' => ['A', 'B'], 'format' => 'JPEG'])->send()->getFiles();
+```
+
+### Change parcels and desi
+
+Until the courier collects the shipment (desi until delivery). The answer
+carries the new ZPL labels; with K-Barkod enabled the extra parcels are
+`_2`, `_3`, ...
+
+```php
+$response = $carrier->updateParcels([
+    'trackingNumber' => 'YRCMPNY123456789',
+    'parcelDesi' => [5, 9, 12], // one per parcel
+])->send();
+```
+
+### Recall
+
+Calls a collected shipment back before it goes out for delivery. HepsiJET
+enables it per account; returns can't be recalled.
+
+```php
+$carrier->recallShipment(['trackingNumber' => 'YRCMPNY123456789'])->send();
+```
+
+### Service areas (settlement)
+
+HepsiJET's ids are its own; match on names.
+
+```php
+$cities = $carrier->getCities()->send();
+$city = $cities->find('İzmir');                       // ['id' => 33, ...]
+$towns = $carrier->getTowns(['cityId' => $city['id'], 'xl' => false])->send();
+$town = $towns->find('Karşıyaka');                    // inDistributionArea, inCollectionArea, inCollectionAreaXl
+$districts = $carrier->getDistricts(['townId' => $town['id']])->send();
+```
+
+### Return pickup days
+
+```php
+$dates = $carrier->getAvailableDeliveryDates(['city' => 'Adana', 'town' => 'Seyhan'])->send()->getDates();
+```
+
+### Several warehouses
+
+Pass the warehouse's own `companyAddressId` and `currentXDockCode` (and its
+`shipFrom`) with each `createShipment` call.
+
 ## API Details
 
 ### Endpoints
@@ -132,30 +190,34 @@ if ($response->isSuccessful() && $response->isCancelled()) {
 
 ### Authentication
 
-Two-step token authentication:
-1. `GET /auth/getToken` with HTTP Basic Auth (`username:password`)
-2. All subsequent requests use `X-Auth-Token: {token}` header
+`POST /auth/token` with `{"username", "password"}`; every call then sends
+`X-Auth-Token`. A token is fetched per call.
 
-Token expires after 60 minutes.
+### Products
 
-### Key Features
+| Code | Service | Slot |
+|------|---------|------|
+| `HX_STD` | Standard | 0 |
+| `HX_SD` | Same day | 1, 2 or 3 |
+| `HX_ND` | Next day | 1, 2 or 3 |
+| `HJ_DT` | Yarın Kapında | 0 |
 
-- **REST/JSON API**: Modern JSON-based API
-- **Caller-provided barcode**: You generate the tracking number (`customerDeliveryNo`), 9-16 chars, prefixed with abbreviation code
-- **Nested address format**: `city.name`, `town.name`, `district.name` structure
-- **Delivery types**: RETAIL, MARKET_PLACE, EXPRESS, RETURNED
-- **Product codes**: HX_STD (Standard), HX_SD (Same Day), HX_ND (Next Day), HX_EX (Express)
-- **Delivery slots**: 0=Off, 1=Morning(09-13), 2=Noon(13-18), 3=Evening(18-23)
-- **Separate label endpoint**: Labels are not returned in the create response; use `/delivery/barcodes-label` separately
+Cash on delivery adds `serviceType: ["POD"]`; over 41 desi is XL (`TMH`);
+returns use `deliveryType: RETURNED` and a pickup day.
 
 ### API Methods
 
 | Operation | Method | Endpoint |
 |-----------|--------|----------|
-| Create Shipment | POST | `/rest/delivery/sendDeliveryOrderEnhanced` |
-| Track Shipment | POST | `/rest/delivery/integration/track` |
-| Cancel Shipment | POST | `/rest/delivery/deleteDeliveryOrder/{barcode}` |
-| Get Label | POST | `/delivery/barcodes-label?format=PDF` |
+| Create Shipment | POST | `/delivery/sendDeliveryOrderEnhanced` |
+| Track Shipment | POST | `/deliveryTransaction/getDeliveryTracking` |
+| Cancel Shipment | POST | `/delivery/deleteDeliveryOrder/{barcode}` |
+| ZPL Label | GET | `/delivery/generateZplBarcode/{barcode}/{parcels}` |
+| PDF/PNG/JPEG Label | POST | `/delivery/barcodes-label?format=PDF` |
+| Update Parcels | POST | `/delivery-update` |
+| Recall | POST | `/deliveryReturn/externalRecallDeliveryOrder/{barcode}` |
+| Cities / Towns / Districts | GET | `/settlement/cities`, `/settlement/city/{id}/towns`, `/settlement/town/{id}/districts` |
+| Return Pickup Days | GET | `/delivery/findAvailableDeliveryDatesV2` |
 
 ### Status Mapping
 

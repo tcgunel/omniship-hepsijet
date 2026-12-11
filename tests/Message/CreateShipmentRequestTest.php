@@ -196,6 +196,30 @@ it('sets custom product code', function () {
     expect($data['delivery']['product']['productCode'])->toBe('HX_SD');
 });
 
+it('sends Yarın Kapında with slot 0', function () {
+    $this->request->setProductCode(CreateShipmentRequest::PRODUCT_DELIVERED_TOMORROW);
+
+    $data = $this->request->getData();
+
+    expect($data['delivery']['product']['productCode'])->toBe('HJ_DT')
+        ->and($data['delivery']['deliverySlotOriginal'])->toBe('0');
+});
+
+it('sends a same-day slot as given', function () {
+    $this->request->setProductCode(CreateShipmentRequest::PRODUCT_SAME_DAY)->setDeliverySlot(3);
+
+    expect($this->request->getData()['delivery']['deliverySlotOriginal'])->toBe('3');
+});
+
+it('ships from another warehouse with its own address id and hub', function () {
+    $this->request->setCompanyAddressId('ADDR-002')->setCurrentXDockCode('XD_OTHER');
+
+    $data = $this->request->getData();
+
+    expect($data['delivery']['senderAddress']['companyAddressId'])->toBe('ADDR-002')
+        ->and($data['currentXDock']['abbreviationCode'])->toBe('XD_OTHER');
+});
+
 it('throws when required parameters are missing', function () {
     $request = new CreateShipmentRequest(
         createMockHttpClient(),

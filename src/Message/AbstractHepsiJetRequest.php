@@ -112,7 +112,7 @@ abstract class AbstractHepsiJetRequest extends AbstractHttpRequest
             method: $method,
             url: $this->getBaseUrl() . '/' . $this->getEndpoint(),
             headers: ['X-Auth-Token' => $token] + $this->integrationHeaders(),
-            body: $method === 'GET' ? null : json_encode($data, JSON_THROW_ON_ERROR),
+            body: $method === 'GET' ? null : json_encode($data === [] ? new \stdClass() : $data, JSON_THROW_ON_ERROR),
         );
 
         return $this->response = $this->createResponse($this->decode((string) $response->getBody()));

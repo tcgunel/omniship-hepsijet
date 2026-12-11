@@ -41,6 +41,18 @@ class CreateShipmentRequest extends AbstractHepsiJetRequest
 
     public const DELIVERY_TYPE_RETURNED = 'RETURNED';
 
+    /** Standard delivery. */
+    public const PRODUCT_STANDARD = 'HX_STD';
+
+    /** Same day; needs a delivery slot of 1, 2 or 3. */
+    public const PRODUCT_SAME_DAY = 'HX_SD';
+
+    /** Next day; needs a delivery slot of 1, 2 or 3. */
+    public const PRODUCT_NEXT_DAY = 'HX_ND';
+
+    /** "Yarın Kapında"; slot 0. */
+    public const PRODUCT_DELIVERED_TOMORROW = 'HJ_DT';
+
     protected function getEndpoint(): string
     {
         return 'delivery/sendDeliveryOrderEnhanced';
